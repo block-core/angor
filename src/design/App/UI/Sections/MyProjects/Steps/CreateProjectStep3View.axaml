@@ -54,7 +54,9 @@
                         <!-- Border.ClipToBounds only clips to the bounding rect, not the rounded
                              shape (Avalonia quirk — see AvaloniaUI/Avalonia#2105), so without an
                              explicit circular Clip here the hover overlay below renders as a square
-                             and pokes out past the circular border at top/bottom/left/right. -->
+                             and pokes out past the circular border at top/bottom/left/right.
+                             Radius 52 = (112 outer size - 2 * 4 BorderThickness) / 2; keep in sync
+                             with the Border above and the Image size below. -->
                         <Panel>
                             <Panel.Clip>
                                 <EllipseGeometry Center="52,52" RadiusX="52" RadiusY="52" />

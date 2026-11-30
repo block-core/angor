@@ -1,4 +1,4 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+﻿<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -8,7 +8,7 @@
 
     <!--
         Confirms the fundraising window length when a user sets "Fundraising Close"
-        to more than 3 months out \u2014 commonly confused with the project's
+        to more than 3 months out — commonly confused with the project's
         overall duration (which is actually set later via Stages).
         Shell modal pattern: card content only, shell provides blur + backdrop.
         Structure mirrors PrivateKeysPasswordModal (header+close, body, Cancel/Confirm
@@ -49,7 +49,7 @@
                         <Run Text="This is just your " /><Run Text="fundraising window" FontWeight="Bold" Foreground="{DynamicResource TextStrong}" /><Run Text=" &#8212; how long people have to invest &#8212; not your project's overall length. The project's duration is set separately via its stages." />
                     </TextBlock>
 
-                    <!-- Warning info box \u2014 same style as the fee/info callouts in CreateProjectView -->
+                    <!-- Warning info box — same style as the fee/info callouts in CreateProjectView -->
                     <Border CornerRadius="10" Padding="16,14"
                             BorderThickness="1"
                             BorderBrush="{DynamicResource WarningBoxBorder}"
