@@ -122,11 +122,14 @@ public class NetworkConfiguration : INetworkConfiguration
             };
         }
 
+        // Angornet (test network): dedicated test relays first; relay.angor.io / relay2.angor.io kept for a
+        // transition period while existing testnet projects still live there.
         return new List<SettingsUrl>
         {
+            new SettingsUrl { Name = "", Url = "wss://test.relay.angor.io", IsPrimary = true },
+            new SettingsUrl { Name = "", Url = "wss://test.relay2.angor.io", IsPrimary = true },
             new SettingsUrl { Name = "", Url = "wss://relay.angor.io", IsPrimary = true },
             new SettingsUrl { Name = "", Url = "wss://relay2.angor.io", IsPrimary = true },
-
         };
     }
 

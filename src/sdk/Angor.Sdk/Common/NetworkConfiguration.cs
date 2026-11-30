@@ -83,8 +83,17 @@ public class NetworkConfiguration : INetworkConfiguration
             };
         }
 
+        // Angornet (test network). The dedicated test relays are listed first so new testnet projects are
+        // published and discovered there. relay.angor.io / relay2.angor.io are kept for a transition period
+        // because existing testnet projects were published to them; remove once those have aged out.
+        //
+        // NOTE for UAT / integration tests: automated test runs should connect to the test relays ONLY
+        // (test.relay.angor.io, test.relay2.angor.io) so they never write test events to the shared
+        // mainnet relays.
         return new List<SettingsUrl>
         {
+            new() { Name = "wss://test.relay.angor.io", Url = "wss://test.relay.angor.io", IsPrimary = true },
+            new() { Name = "wss://test.relay2.angor.io", Url = "wss://test.relay2.angor.io", IsPrimary = true },
             new() { Name = "wss://relay.angor.io", Url = "wss://relay.angor.io", IsPrimary = true },
             new() { Name = "wss://relay2.angor.io", Url = "wss://relay2.angor.io", IsPrimary = true },
         };

@@ -12,6 +12,12 @@ namespace App.Test.Uat.Helpers;
 /// </summary>
 public sealed class TestProcessHost : IAsyncDisposable
 {
+    /// <summary>
+    /// Dedicated Angornet test relays (never shared with mainnet). Used as the default ANGOR_RELAY_URLS
+    /// for every UAT child process.
+    /// </summary>
+    public const string TestRelayUrls = "wss://test.relay.angor.io,wss://test.relay2.angor.io";
+
     private readonly Process process;
     private bool disposed;
 
@@ -66,6 +72,16 @@ public sealed class TestProcessHost : IAsyncDisposable
             {
                 psi.Environment[key] = value;
             }
+        }
+
+        // UAT runs must talk to the dedicated test relays ONLY. The app's Angornet defaults still include
+        // relay.angor.io / relay2.angor.io (shared with mainnet) for a transition period, and we do not want
+        // automated runs publishing test projects/profiles there. ANGOR_RELAY_URLS is applied process-wide
+        // by EnvOverrideNetworkStorage without being persisted. Set it explicitly to override (e.g. a local
+        // docker relay).
+        if (!psi.Environment.ContainsKey("ANGOR_RELAY_URLS"))
+        {
+            psi.Environment["ANGOR_RELAY_URLS"] = TestRelayUrls;
         }
 
         // Linux/Docker: set DISPLAY for Xvfb

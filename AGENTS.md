@@ -172,6 +172,7 @@ dotnet test src/design/App.Test.Uat/App.Test.Uat.csproj --filter "FullyQualified
 - Tests take 1–3 minutes each due to real Bitcoin transactions on signet
 - Always capture full test output to log files for failure investigation (see "Cross-Distro Docker Test Runners" section)
 - Transient failures may indicate race conditions — always preserve full assertion messages and stack traces
+- **Relays: UAT/integration runs must use the dedicated test relays only** (`wss://test.relay.angor.io`, `wss://test.relay2.angor.io`), never `relay.angor.io`/`relay2.angor.io` (shared with mainnet). `TestProcessHost` sets `ANGOR_RELAY_URLS` to the test relays by default; set it explicitly only to point at a local docker relay.
 
 ### Test integrity (CRITICAL)
 
