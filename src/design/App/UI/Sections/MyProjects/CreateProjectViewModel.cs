@@ -182,6 +182,19 @@ public partial class CreateProjectViewModel : ReactiveObject
     [Reactive] private DateTime? investStartDate;
     [Reactive] private DateTime? investEndDate;
 
+    // Last fundraising window (start/end) the user actually accepted — either implicitly
+    // (<= 3 months) or explicitly via "Yes" on the long-window warning. Used to roll back
+    // when they dismiss the warning via "No", and to avoid re-warning when a later edit
+    // doesn't make an already-accepted window any longer.
+    private DateTime? _lastConfirmedStartDate;
+    private DateTime? _lastConfirmedEndDate;
+    // Set while we're programmatically reassigning the dates (reverting on "No") so the
+    // warning check doesn't re-trigger itself.
+    private bool _suppressEndDateWarningCheck;
+    // True while the long-window warning modal is on screen; prevents stacking a second
+    // modal if both dates change before the user answers.
+    private bool _isFundraisingWarningOpen;
+
     // ── Step 5: Stages/Payouts ──
     // Investment type: duration-based
     [Reactive] private string durationValue = "0"; // numeric input
@@ -347,6 +360,14 @@ public partial class CreateProjectViewModel : ReactiveObject
                 UpdateAllStageDateErrors();
             });
 
+        // ── Fundraising window sanity check (not project duration) ──────────────
+        // Users keep setting the fundraising *end date* to their whole project length
+        // (e.g. 2 years) instead of just the funding deadline. Nudge them with a
+        // confirm/cancel warning whenever the window exceeds 3 months. Both dates are
+        // observed so moving the start date earlier is caught too.
+        this.WhenAnyValue(x => x.InvestStartDate, x => x.InvestEndDate)
+            .Subscribe(pair => CheckFundraisingWindowLength(pair.Item1, pair.Item2));
+
         // ── Advanced Editor: subscribe to Stages collection to enable live % total and date validation ──
         Stages.CollectionChanged += OnStagesCollectionChanged;
 
@@ -441,6 +462,102 @@ public partial class CreateProjectViewModel : ReactiveObject
     public bool HasTargetAmountError => !string.IsNullOrEmpty(TargetAmountError);
     public bool HasEndDateError => !string.IsNullOrEmpty(EndDateError);
     public bool HasStagesError => !string.IsNullOrEmpty(StagesError);
+
+    /// <summary>
+    /// Warns (confirm/cancel) when the fundraising window itself — not the project's
+    /// overall duration, which is set later via Stages — is set to more than 3 months.
+    /// Users repeatedly mistake "Fundraising Close" for the project's end date and
+    /// put e.g. 2 years in it. "No" rolls both dates back to the last accepted window.
+    /// Skipped while a draft is being restored (the saved window was already accepted
+    /// when it was entered) and when an edit doesn't lengthen an already-accepted window.
+    /// </summary>
+    private void CheckFundraisingWindowLength(DateTime? startDate, DateTime? endDate)
+    {
+        if (_suppressEndDateWarningCheck || _isFundraisingWarningOpen) return;
+
+        if (_isLoadingDraft || !endDate.HasValue)
+        {
+            // Draft restore: accept whatever was saved. No end date: nothing to check.
+            _lastConfirmedStartDate = startDate;
+            _lastConfirmedEndDate = endDate;
+            return;
+        }
+
+        var start = startDate ?? DateTime.UtcNow;
+        // Compare calendar dates only (not time-of-day) so the preset buttons never
+        // spuriously trigger this: InvestStartDate is fixed at wizard-open time, so a
+        // straight DateTime comparison could put the "3 Months" preset a few
+        // milliseconds past the threshold and wrongly warn on exactly 3 months.
+        if (endDate.Value.Date <= start.Date.AddMonths(3))
+        {
+            _lastConfirmedStartDate = startDate;
+            _lastConfirmedEndDate = endDate;
+            return;
+        }
+
+        // Already accepted a window at least this long (e.g. user confirmed 2 years and
+        // then nudged the start date later): don't nag again.
+        if (_lastConfirmedEndDate.HasValue)
+        {
+            var confirmedStart = (_lastConfirmedStartDate ?? DateTime.UtcNow).Date;
+            var confirmedLength = _lastConfirmedEndDate.Value.Date - confirmedStart;
+            if (endDate.Value.Date - start.Date <= confirmedLength)
+            {
+                _lastConfirmedStartDate = startDate;
+                _lastConfirmedEndDate = endDate;
+                return;
+            }
+        }
+
+        var candidateStart = startDate;
+        var candidateEnd = endDate;
+        var previousStart = _lastConfirmedStartDate;
+        var previousEnd = _lastConfirmedEndDate;
+        var durationText = DescribeDuration(start, endDate.Value);
+
+        _isFundraisingWarningOpen = true;
+        var modal = new Modals.FundraisingWindowWarningModal(
+            durationText,
+            onConfirm: () =>
+            {
+                _isFundraisingWarningOpen = false;
+                _lastConfirmedStartDate = candidateStart;
+                _lastConfirmedEndDate = candidateEnd;
+            },
+            onCancel: () =>
+            {
+                _isFundraisingWarningOpen = false;
+                _suppressEndDateWarningCheck = true;
+                try
+                {
+                    // Only touch the date(s) that actually moved so a start-date-only
+                    // edit doesn't also clobber an unrelated end date (and vice versa).
+                    if (InvestStartDate != previousStart) InvestStartDate = previousStart ?? DateTime.UtcNow;
+                    if (InvestEndDate != previousEnd) InvestEndDate = previousEnd;
+                }
+                finally
+                {
+                    _suppressEndDateWarningCheck = false;
+                }
+            });
+        ShellService.ShowModal(modal);
+    }
+
+    /// <summary>Friendly "X months" / "X years" / "X years Y months" duration label.</summary>
+    private static string DescribeDuration(DateTime start, DateTime end)
+    {
+        var months = ((end.Year - start.Year) * 12) + end.Month - start.Month;
+        if (end.Day < start.Day) months--;
+        if (months < 1) months = 1;
+
+        var years = months / 12;
+        var remMonths = months % 12;
+        if (years <= 0) return months == 1 ? "1 month" : $"{months} months";
+        if (remMonths == 0) return years == 1 ? "1 year" : $"{years} years";
+        var yearsText = years == 1 ? "1 year" : $"{years} years";
+        var monthsText = remMonths == 1 ? "1 month" : $"{remMonths} months";
+        return $"{yearsText} {monthsText}";
+    }
 
     // ── Char count displays (Vue: {n}/200, {n}/400) ──
     public string ProjectNameCharCount => $"{ProjectName?.Length ?? 0}/200";
