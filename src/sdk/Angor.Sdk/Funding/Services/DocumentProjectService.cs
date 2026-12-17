@@ -82,7 +82,7 @@ public class DocumentProjectService(
 
             var tasks = stringIds
                    .Except(localLookup.Select(p => p.Id.Value)) //ids that are not in the local database
-                   .Select(id => Result.Try(() => angorIndexerService.GetProjectByIdAsync(id)));
+                   .Select(id => Result.Try(() => GetProjectFromIndexerAsync(id)));
 
             var results = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -325,7 +325,7 @@ public class DocumentProjectService(
             {
                 try
                 {
-                    var indexerData = await angorIndexerService.GetProjectByIdAsync(eventInfo.Data.ProjectIdentifier);
+                    var indexerData = await GetProjectFromIndexerAsync(eventInfo.Data.ProjectIdentifier);
 
                     if (indexerData == null)
                         return null; // Not on-chain for this network (already logged by the indexer service)
@@ -412,6 +412,28 @@ public class DocumentProjectService(
 
         return Result.Failure<IEnumerable<EventInfo<ProjectInfo>>>(
             "Project discovery is unavailable. Please try again shortly.");
+    }
+
+    /// <summary>Pause before the single retry of a failed indexer lookup.</summary>
+    private static readonly TimeSpan IndexerRetryDelay = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Indexer lookup with one retry. The Angornet indexer intermittently answers HTTP 500 for a burst of
+    /// requests (measured 2026-12-17: 13 of 30 project lookups in one load, all fine 500 ms later); without a
+    /// retry each such project silently vanished from Find Projects for that session.
+    /// </summary>
+    private async Task<ProjectIndexerData?> GetProjectFromIndexerAsync(string projectId)
+    {
+        try
+        {
+            return await angorIndexerService.GetProjectByIdAsync(projectId);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogInformation("Indexer lookup for {ProjectId} failed ({Reason}); retrying once", projectId, ex.Message);
+            await Task.Delay(IndexerRetryDelay);
+            return await angorIndexerService.GetProjectByIdAsync(projectId);
+        }
     }
 
     private Uri? TryGetUri(string uriString)
