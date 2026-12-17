@@ -286,4 +286,62 @@ public class ProjectDiscoveryRecoveryTests
         result.IsSuccess.Should().BeTrue("cached projects must be returned even when the new ones cannot be resolved");
         result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("cached");
     }
+
+    // Regression: the Angornet indexer intermittently returns HTTP 500 for a burst of lookups (13 of 30 in one
+    // measured load). Each failure used to drop the project from Find Projects for the whole session.
+    [Fact]
+    public async Task Discovery_WhenIndexerLookupFailsOnce_RetriesAndKeepsTheProject()
+    {
+        // Arrange
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event-a", new ProjectInfo { ProjectIdentifier = "a", NetworkName = "Angornet" }));
+                complete();
+            });
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.SetupSequence(x => x.GetProjectByIdAsync("a"))
+            .ThrowsAsync(new HttpRequestException("500 (Internal Server Error)"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "a", NostrEventId = "event-a" });
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { new Project { Id = new ProjectId("a") } }));
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
+
+        // Act
+        var result = await service.LatestFromNostrAsync();
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("a");
+        indexer.Verify(x => x.GetProjectByIdAsync("a"), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task Discovery_WhenIndexerLookupKeepsFailing_SkipsTheProjectAfterOneRetry()
+    {
+        // Arrange
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event-a", new ProjectInfo { ProjectIdentifier = "a", NetworkName = "Angornet" }));
+                complete();
+            });
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync("a")).ThrowsAsync(new HttpRequestException("500 (Internal Server Error)"));
+        var service = new DocumentProjectService(Mock.Of<IGenericDocumentCollection<Project>>(), relay.Object,
+            indexer.Object, AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
+
+        // Act
+        var result = await service.LatestFromNostrAsync();
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        indexer.Verify(x => x.GetProjectByIdAsync("a"), Times.Exactly(2));
+    }
 }
