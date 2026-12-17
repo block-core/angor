@@ -244,4 +244,46 @@ public class ProjectDiscoveryRecoveryTests
         result.IsSuccess.Should().BeTrue();
         result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("a");
     }
+
+    // Regression (seen on a Pixel 9a, warm start): the indexer list adds projects whose kind-3030 event no longer
+    // exists on any relay. The relay lookup for them returned nothing and the whole read failed, so the UI showed
+    // "Couldn't refresh projects" above 12 perfectly good cached projects.
+    [Fact]
+    public async Task Discovery_WhenToppedUpProjectsHaveNoRelayEvent_StillReturnsCachedProjects()
+    {
+        // Arrange
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event-cached", new ProjectInfo { ProjectIdentifier = "cached", NetworkName = "Main" }));
+                complete();
+            });
+        relay.Setup(x => x.LookupProjectsInfoByEventIds<ProjectInfo>(
+                It.IsAny<Action<ProjectInfo>>(), It.IsAny<Action>(), It.IsAny<string[]>()))
+            .Callback<Action<ProjectInfo>, Action, string[]>((_, complete, _) => complete()); // relays have nothing
+
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync("cached"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "cached", NostrEventId = "event-cached" });
+        indexer.Setup(x => x.GetProjectByIdAsync("lost"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "lost", NostrEventId = "event-lost", FounderKey = "f" });
+        indexer.Setup(x => x.GetProjectsAsync(null, It.IsAny<int>()))
+            .ReturnsAsync(new List<ProjectIndexerData> { new() { ProjectIdentifier = "lost" } });
+
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { new Project { Id = new ProjectId("cached") } }));
+
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            NetworkConfigurationFor(AngorNetwork.Main()), NullLogger<DocumentProjectService>.Instance);
+
+        // Act
+        var result = await service.LatestFromNostrAsync();
+
+        // Assert
+        result.IsSuccess.Should().BeTrue("cached projects must be returned even when the new ones cannot be resolved");
+        result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("cached");
+    }
 }

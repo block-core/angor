@@ -97,11 +97,11 @@ public class DocumentProjectService(
             var nostrEventIds = indexerResults.Select(r => r!.NostrEventId).ToArray();
             var projectInfo = await ProjectInfos(nostrEventIds);
             if (projectInfo.IsFailure || !projectInfo.Value.Any())
-                return Result.Failure<IEnumerable<Project>>("Project info not found in relay");
+                return CachedOrFailure(localLookup, indexerResults.Count, "Project info not found in relay");
 
             var metadataResult = await ProjectMetadatas(projectInfo.Value.Select(p => p.NostrPubKey).ToArray());
             if (metadataResult.IsFailure || !metadataResult.Value.Any())
-                return Result.Failure<IEnumerable<Project>>("Project metadata not found in relay");
+                return CachedOrFailure(localLookup, indexerResults.Count, "Project metadata not found in relay");
 
             var lookupList = indexerResults.Select(data =>
                      {
@@ -149,7 +149,7 @@ public class DocumentProjectService(
             var response = lookupList.Where(p => p != null).Select(p => p!).OrderByDescending(p => p.StartingDate).ToList();
 
             if (!response.Any())
-                return Result.Failure<IEnumerable<Project>>("No projects found");
+                return CachedOrFailure(localLookup, indexerResults.Count, "No projects found");
 
             foreach (var project in response)
             {
@@ -164,6 +164,21 @@ public class DocumentProjectService(
         {
             return Result.Failure<IEnumerable<Project>>(ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Uncached projects whose relay data is missing must not fail the whole read: 27 of 39 mainnet projects
+    /// have no kind-3030 event left on any relay (2026-12-17), and on a warm start that turned a list of 12
+    /// perfectly good cached projects into a "Couldn't refresh projects" error (seen on a Pixel 9a).
+    /// </summary>
+    private Result<IEnumerable<Project>> CachedOrFailure(List<Project> cached, int unresolvedCount, string error)
+    {
+        if (cached.Count == 0)
+            return Result.Failure<IEnumerable<Project>>(error);
+
+        logger.LogWarning("{Error}: {Unresolved} uncached project(s) skipped, returning {Cached} cached project(s)",
+            error, unresolvedCount, cached.Count);
+        return Result.Success(cached.OrderByDescending(p => p.StartingDate).AsEnumerable());
     }
 
     /// <summary>
