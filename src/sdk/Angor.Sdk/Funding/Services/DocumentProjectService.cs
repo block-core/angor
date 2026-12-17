@@ -312,20 +312,54 @@ public class DocumentProjectService(
                 {
                     var indexerData = await angorIndexerService.GetProjectByIdAsync(eventInfo.Data.ProjectIdentifier);
 
-                    if (indexerData?.NostrEventId != eventInfo.EventId)
-                        return null; // Mismatch between Nostr event ID and indexer data
+                    if (indexerData == null)
+                        return null; // Not on-chain for this network (already logged by the indexer service)
 
-                    return indexerData != null ? new ProjectId(eventInfo.Data.ProjectIdentifier) : null;
+                    if (indexerData.NostrEventId != eventInfo.EventId)
+                    {
+                        logger.LogDebug("Discovery: skipping {ProjectId}; relay event {RelayEvent} is not the anchored event {Anchored}",
+                            eventInfo.Data.ProjectIdentifier, eventInfo.EventId, indexerData.NostrEventId);
+                        return null;
+                    }
+
+                    return new ProjectId(eventInfo.Data.ProjectIdentifier);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Skip projects that fail validation
+                    // Skip projects that fail validation, but say so — silent drops made missing projects undiagnosable.
+                    logger.LogWarning(ex, "Discovery: on-chain validation failed for {ProjectId}", eventInfo.Data.ProjectIdentifier);
                     return null;
                 }
             });
 
         var results = await Task.WhenAll(validationTasks);
         var validatedProjectIds = results.Where(id => id != null).Select(id => id!).ToList();
+
+        // Step 2b: The shared relays hold many duplicate 3030 events per project, so a page of events can
+        // contain only a handful of distinct projects (mainnet, 2026-12-17: 3 distinct in 200 events while the
+        // indexer listed 39). Top the page up from the indexer's own network-scoped list; the full project
+        // data still comes from the relays via GetAllAsync, exactly as for Nostr-discovered projects.
+        if (validatedProjectIds.Count < DiscoveryPageSize)
+        {
+            var known = validatedProjectIds.Select(id => id.Value).ToHashSet();
+            var indexerList = await Result.Try(() => angorIndexerService.GetProjectsAsync(null, DiscoveryPageSize));
+            if (indexerList.IsSuccess)
+            {
+                var topUp = (indexerList.Value ?? [])
+                    .Where(p => !string.IsNullOrEmpty(p.ProjectIdentifier) && known.Add(p.ProjectIdentifier))
+                    .Take(DiscoveryPageSize - validatedProjectIds.Count)
+                    .Select(p => new ProjectId(p.ProjectIdentifier))
+                    .ToList();
+                if (topUp.Count > 0)
+                    logger.LogInformation("Discovery: {Nostr} projects from relays, {TopUp} added from indexer list",
+                        validatedProjectIds.Count, topUp.Count);
+                validatedProjectIds.AddRange(topUp);
+            }
+            else
+            {
+                logger.LogWarning("Discovery: indexer project list unavailable: {Error}", indexerList.Error);
+            }
+        }
 
         if (!validatedProjectIds.Any())
             return Result.Failure<IEnumerable<Project>>("No valid on-chain projects found from Nostr events");

@@ -15,10 +15,13 @@ public static class LatestProjects
     /// <summary>Shared by the handler and <c>DocumentProjectService</c> discovery so both apply the same rule.</summary>
     internal static bool IsMatchingNetwork(string projectNetworkName, string currentNetworkName)
     {
-        // Projects with empty/null NetworkName are legacy testnet projects (created before the field existed)
+        // Projects created before NetworkName existed have an empty value on BOTH networks (mainnet, 2026-12-17:
+        // 6 of the 12 renderable projects). Treating them as testnet hid real mainnet projects. Every project
+        // reaching this filter has already been validated against the current network's indexer, which is the
+        // authority for legacy projects, so an empty name is accepted.
         if (string.IsNullOrEmpty(projectNetworkName))
         {
-            return currentNetworkName != "Main" && currentNetworkName != "Liquid";
+            return true;
         }
 
         return string.Equals(projectNetworkName, currentNetworkName, StringComparison.OrdinalIgnoreCase);
