@@ -50,7 +50,15 @@ public class DocumentProjectService(
         return GetAllAsync(id).Map(x => x.TryFirst());
     }
 
-    public async Task<Result<IEnumerable<Project>>> GetAllAsync(params ProjectId[] ids)
+    public Task<Result<IEnumerable<Project>>> GetAllAsync(params ProjectId[] ids) => GetAllAsync(ids, null);
+
+    /// <summary>
+    /// Fetch projects, reusing indexer data the caller already holds. Discovery validates every project against
+    /// the indexer before calling this, and uncached projects used to be looked up a second time (60 indexer
+    /// requests for a 30-project cold start).
+    /// </summary>
+    private async Task<Result<IEnumerable<Project>>> GetAllAsync(ProjectId[] ids,
+        IReadOnlyDictionary<string, ProjectIndexerData>? prefetched)
     {
         if (ids == null || ids.Length == 0)
             return Result.Failure<IEnumerable<Project>>("ProjectId cannot be null");
@@ -82,7 +90,9 @@ public class DocumentProjectService(
 
             var tasks = stringIds
                    .Except(localLookup.Select(p => p.Id.Value)) //ids that are not in the local database
-                   .Select(id => Result.Try(() => GetProjectFromIndexerAsync(id)));
+                   .Select(id => prefetched != null && prefetched.TryGetValue(id, out var known)
+                       ? Task.FromResult(Result.Success<ProjectIndexerData?>(known))
+                       : Result.Try(() => GetProjectFromIndexerAsync(id)));
 
             var results = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -322,7 +332,7 @@ public class DocumentProjectService(
                         return null;
                     }
 
-                    return new ProjectId(eventInfo.Data.ProjectIdentifier);
+                    return indexerData;
                 }
                 catch (Exception ex)
                 {
@@ -333,7 +343,9 @@ public class DocumentProjectService(
             });
 
         var results = await Task.WhenAll(validationTasks);
-        var validatedProjectIds = results.Where(id => id != null).Select(id => id!).ToList();
+        var validated = results.Where(d => d != null).Select(d => d!).ToList();
+        var validatedProjectIds = validated.Select(d => new ProjectId(d.ProjectIdentifier)).ToList();
+        var prefetched = validated.ToDictionary(d => d.ProjectIdentifier);
 
         // Step 2b: The shared relays hold many duplicate 3030 events per project, so a page of events can
         // contain only a handful of distinct projects (mainnet, 2026-12-17: 3 distinct in 200 events while the
@@ -364,8 +376,8 @@ public class DocumentProjectService(
         if (!validatedProjectIds.Any())
             return Result.Failure<IEnumerable<Project>>("No valid on-chain projects found from Nostr events");
 
-        // Step 3: Use existing GetAllAsync to fetch full project data with caching
-        return await GetAllAsync(validatedProjectIds.ToArray());
+        // Step 3: Fetch full project data with caching, reusing the indexer data validation already fetched
+        return await GetAllAsync(validatedProjectIds.ToArray(), prefetched);
     }
 
     private async Task<Result<IEnumerable<EventInfo<ProjectInfo>>>> QueryLatestNostrProjectEventsAsync(int limit)

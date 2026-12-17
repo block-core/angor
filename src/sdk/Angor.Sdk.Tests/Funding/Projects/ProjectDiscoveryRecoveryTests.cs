@@ -302,4 +302,40 @@ public class ProjectDiscoveryRecoveryTests
         result.IsFailure.Should().BeTrue();
         indexer.Verify(x => x.GetProjectByIdAsync("a"), Times.Exactly(2));
     }
+
+    // Regression: validation fetched each project from the indexer, then GetAllAsync fetched every uncached one
+    // again (60 requests for a 30-project cold start). The validated data is now reused.
+    [Fact]
+    public async Task Discovery_WhenProjectIsNotCached_LooksItUpOnTheIndexerOnlyOnce()
+    {
+        // Arrange
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event-a", new ProjectInfo { ProjectIdentifier = "a", NetworkName = "Angornet" }));
+                complete();
+            });
+        // The uncached path continues into relay lookups for project info; completing with nothing ends the flow.
+        relay.Setup(x => x.LookupProjectsInfoByEventIds<ProjectInfo>(
+                It.IsAny<Action<ProjectInfo>>(), It.IsAny<Action>(), It.IsAny<string[]>()))
+            .Callback<Action<ProjectInfo>, Action, string[]>((_, complete, _) => complete());
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync("a"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "a", NostrEventId = "event-a", FounderKey = "f" });
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success(Enumerable.Empty<Project>())); // nothing cached
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
+
+        // Act
+        await service.LatestFromNostrAsync();
+
+        // Assert
+        indexer.Verify(x => x.GetProjectByIdAsync("a"), Times.Once);
+        relay.Verify(x => x.LookupProjectsInfoByEventIds<ProjectInfo>(It.IsAny<Action<ProjectInfo>>(), It.IsAny<Action>(),
+            It.Is<string[]>(ids => ids.SequenceEqual(new[] { "event-a" }))), Times.Once);
+    }
 }
