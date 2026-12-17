@@ -1,4 +1,5 @@
 using Angor.Data.Documents.Interfaces;
+using Angor.Sdk.Funding.Projects;
 using Angor.Sdk.Funding.Projects.Domain;
 using Angor.Sdk.Funding.Shared;
 using Angor.Sdk.Funding.Services;
@@ -45,8 +46,8 @@ public class ProjectDiscoveryRecoveryTests
         var result = await service.LatestFromNostrAsync();
 
         attempts.Should().Be(2);
-        result.IsFailure.Should().BeTrue();
-        result.Error.Should().Contain("on-chain"); // Discovery succeeded; the fake project has no transaction.
+        result.IsSuccess.Should().BeTrue(); // Discovery succeeded; the fake project is unknown to the indexer and ignored.
+        result.Value.Should().BeEmpty();
     }
 
     // Deliberate behaviour change: one project whose on-chain validation fails (e.g. its indexer request
@@ -90,7 +91,7 @@ public class ProjectDiscoveryRecoveryTests
     }
 
     [Fact]
-    public async Task Discovery_WhenEveryProjectValidationFails_ReturnsNoValidProjectsFailure()
+    public async Task Discovery_WhenEveryIndexerCallFails_ReturnsIndexerUnavailable()
     {
         // Arrange
         var relay = new Mock<IRelayService>();
@@ -111,7 +112,90 @@ public class ProjectDiscoveryRecoveryTests
 
         // Assert
         result.IsFailure.Should().BeTrue();
-        result.Error.Should().Contain("No valid on-chain projects");
+        result.Error.Should().Be(ProjectDiscoveryErrors.IndexerUnavailable);
+    }
+
+    // Anyone can publish kind-3030 events. Events the indexer does not know are ignored, never surfaced as an
+    // error: the trusted path to a project is searching by its id, discovery is only a convenience list.
+    [Fact]
+    public async Task Discovery_WhenProjectIsUnknownToIndexer_IgnoresIt()
+    {
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event", new ProjectInfo { ProjectIdentifier = "project" }));
+                complete();
+            });
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync("project")).ReturnsAsync((ProjectIndexerData?)null);
+        var service = new DocumentProjectService(Mock.Of<IGenericDocumentCollection<Project>>(),
+            relay.Object, indexer.Object, AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
+
+        var result = await service.LatestFromNostrAsync();
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeEmpty();
+    }
+
+    // The page is taken from verified projects, so unverified events newer than the real ones cannot push
+    // them off the page.
+    [Fact]
+    public async Task Discovery_TakesPageFromVerifiedProjects_UnverifiedEventsDoNotCrowdOutRealOnes()
+    {
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                for (var i = 0; i < 40; i++)
+                    next(new EventInfo<ProjectInfo>($"spam-{i}",
+                        new ProjectInfo { ProjectIdentifier = $"spam-{i}", NetworkName = "Main", StartDate = new DateTime(2026, 6, 1).AddDays(i) }));
+                next(new EventInfo<ProjectInfo>("real-event",
+                    new ProjectInfo { ProjectIdentifier = "real", NetworkName = "Main", StartDate = new DateTime(2025, 1, 1) }));
+                complete();
+            });
+
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync(It.Is<string>(id => id.StartsWith("spam-"))))
+            .ReturnsAsync((ProjectIndexerData?)null);
+        indexer.Setup(x => x.GetProjectByIdAsync("real"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "real", NostrEventId = "real-event" });
+
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { new Project { Id = new ProjectId("real") } }));
+
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            NetworkConfigurationFor(AngorNetwork.Main()), NullLogger<DocumentProjectService>.Instance);
+
+        var result = await service.LatestFromNostrAsync();
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("real");
+    }
+
+    [Fact]
+    public async Task Discovery_WhenNoEventsBelongToCurrentNetwork_ReturnsEmptySuccessWithoutIndexerCalls()
+    {
+        var relay = new Mock<IRelayService>();
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
+            {
+                next(new EventInfo<ProjectInfo>("event", new ProjectInfo { ProjectIdentifier = "test", NetworkName = "Angornet" }));
+                complete();
+            });
+        var indexer = new Mock<IAngorIndexerService>();
+        var service = new DocumentProjectService(Mock.Of<IGenericDocumentCollection<Project>>(),
+            relay.Object, indexer.Object, NetworkConfigurationFor(AngorNetwork.Main()), NullLogger<DocumentProjectService>.Instance);
+
+        var result = await service.LatestFromNostrAsync();
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeEmpty();
+        indexer.Verify(x => x.GetProjectByIdAsync(It.IsAny<string>()), Times.Never);
     }
 
     // Regression: mainnet and Angornet projects share relay.angor.io / relay2.angor.io and the newest events are

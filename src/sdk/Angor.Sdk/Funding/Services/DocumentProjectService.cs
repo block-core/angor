@@ -1,5 +1,6 @@
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
+using Angor.Sdk.Funding.Projects;
 using Angor.Sdk.Funding.Projects.Domain;
 using Angor.Sdk.Funding.Projects.Operations;
 using Angor.Sdk.Funding.Shared;
@@ -286,25 +287,27 @@ public class DocumentProjectService(
         if (!allEvents.Any())
             return Result.Failure<IEnumerable<Project>>("No projects found in Nostr relays");
 
-        // Step 1b: Keep only this network's projects, newest first, one page. Validating other-network
-        // projects against this network's indexer always fails and used to drop every mainnet project
-        // whenever the newest events on the shared relays were all Angornet.
+        // Step 1b: Keep only this network's projects. Validating other-network projects against this
+        // network's indexer always fails and used to drop every mainnet project whenever the newest
+        // events on the shared relays were all Angornet.
         var currentNetworkName = networkConfiguration.GetNetwork().Name;
         var nostrProjects = allEvents
             .Where(p => p != null && !string.IsNullOrEmpty(p.Data?.ProjectIdentifier))
             .Where(p => LatestProjects.IsMatchingNetwork(p.Data.NetworkName, currentNetworkName))
             .OrderByDescending(p => p.Data.StartDate)
-            .Take(DiscoveryPageSize)
             .ToList();
 
         if (!nostrProjects.Any())
         {
-            logger.LogWarning("Relays returned {Count} project events but none for network {Network}",
+            logger.LogInformation("Relays returned {Count} project events but none for network {Network}",
                 allEvents.Count, currentNetworkName);
-            return Result.Failure<IEnumerable<Project>>("No projects found in Nostr relays");
+            return Result.Success(Enumerable.Empty<Project>());
         }
 
-        // Step 2: Validate each project exists on-chain in parallel
+        // Step 2: Verify each project on-chain in parallel. Anyone can publish kind 3030 events, so an
+        // event the indexer does not know is simply ignored (never an error), and the page is taken
+        // from the verified projects so unverified events cannot crowd out real ones.
+        var indexerErrors = 0;
         var validationTasks = nostrProjects
             .Select(async eventInfo =>
             {
@@ -312,23 +315,30 @@ public class DocumentProjectService(
                 {
                     var indexerData = await angorIndexerService.GetProjectByIdAsync(eventInfo.Data.ProjectIdentifier);
 
-                    if (indexerData?.NostrEventId != eventInfo.EventId)
-                        return null; // Mismatch between Nostr event ID and indexer data
+                    if (indexerData == null || indexerData.NostrEventId != eventInfo.EventId)
+                        return null; // Unknown to the indexer, or event id mismatch: ignore
 
-                    return indexerData != null ? new ProjectId(eventInfo.Data.ProjectIdentifier) : null;
+                    return new ProjectId(eventInfo.Data.ProjectIdentifier);
                 }
                 catch
                 {
-                    // Skip projects that fail validation
+                    Interlocked.Increment(ref indexerErrors);
                     return null;
                 }
             });
 
         var results = await Task.WhenAll(validationTasks);
-        var validatedProjectIds = results.Where(id => id != null).Select(id => id!).ToList();
+        var validatedProjectIds = results.Where(id => id != null).Select(id => id!).Take(DiscoveryPageSize).ToList();
 
         if (!validatedProjectIds.Any())
-            return Result.Failure<IEnumerable<Project>>("No valid on-chain projects found from Nostr events");
+        {
+            if (indexerErrors == nostrProjects.Count)
+                return Result.Failure<IEnumerable<Project>>(ProjectDiscoveryErrors.IndexerUnavailable);
+
+            logger.LogInformation("None of the {Count} {Network} project events on the relays are known to the indexer",
+                nostrProjects.Count, currentNetworkName);
+            return Result.Success(Enumerable.Empty<Project>());
+        }
 
         // Step 3: Use existing GetAllAsync to fetch full project data with caching
         return await GetAllAsync(validatedProjectIds.ToArray());
@@ -361,8 +371,7 @@ public class DocumentProjectService(
             }
         }
 
-        return Result.Failure<IEnumerable<EventInfo<ProjectInfo>>>(
-            "Project discovery is unavailable. Please try again shortly.");
+        return Result.Failure<IEnumerable<EventInfo<ProjectInfo>>>(ProjectDiscoveryErrors.RelaysUnavailable);
     }
 
     private Uri? TryGetUri(string uriString)
