@@ -34,8 +34,8 @@ public class ProjectDiscoveryRecoveryTests
         var result = await service.LatestFromNostrAsync();
 
         attempts.Should().Be(2);
-        result.IsFailure.Should().BeTrue();
-        result.Error.Should().Contain("on-chain"); // Discovery succeeded; the fake project has no transaction.
+        result.IsSuccess.Should().BeTrue(); // Discovery succeeded; the fake project is unknown to the indexer and ignored.
+        result.Value.Should().BeEmpty();
     }
 
     // Deliberate behaviour change: one project whose on-chain validation fails (e.g. its indexer request
@@ -79,7 +79,7 @@ public class ProjectDiscoveryRecoveryTests
     }
 
     [Fact]
-    public async Task Discovery_WhenEveryProjectValidationFails_ReturnsNoValidProjectsFailure()
+    public async Task Discovery_WhenEveryIndexerCallFails_ReturnsIndexerUnavailable()
     {
         // Arrange
         var relay = new Mock<IRelayService>();
@@ -103,8 +103,10 @@ public class ProjectDiscoveryRecoveryTests
         result.Error.Should().Be(ProjectDiscoveryErrors.IndexerUnavailable);
     }
 
+    // Anyone can publish kind-3030 events. Events the indexer does not know must be ignored, never
+    // surfaced as an error, so a flood of bogus events cannot break discovery for everyone.
     [Fact]
-    public async Task Discovery_WhenEveryProjectIsRejectedByIndexer_ReturnsNoValidProjectsFailure()
+    public async Task Discovery_WhenProjectIsUnknownToIndexer_IgnoresIt()
     {
         var relay = new Mock<IRelayService>();
         relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
@@ -121,8 +123,55 @@ public class ProjectDiscoveryRecoveryTests
 
         var result = await service.LatestFromNostrAsync();
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Should().Be(ProjectDiscoveryErrors.NoValidProjects);
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Discovery_WhenFirstPageIsUnverifiedSpam_PagesBackUntilVerifiedProjectsFound()
+    {
+        var relay = new Mock<IRelayService>();
+        var newest = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), 30, It.IsAny<DateTime?>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int, DateTime?>((next, complete, limit, until) =>
+            {
+                if (until == null)
+                {
+                    // 30 spam events claiming to be mainnet projects, none known to the indexer
+                    for (var i = 0; i < limit; i++)
+                        next(new EventInfo<ProjectInfo>($"spam-{i}",
+                            new ProjectInfo { ProjectIdentifier = $"spam-{i}", NetworkName = "Main" },
+                            newest.AddMinutes(-i)));
+                }
+                else
+                {
+                    next(new EventInfo<ProjectInfo>("real-event",
+                        new ProjectInfo { ProjectIdentifier = "real", NetworkName = "Main" },
+                        until.Value.AddMinutes(-1)));
+                }
+                complete();
+            });
+
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync(It.Is<string>(id => id.StartsWith("spam-"))))
+            .ReturnsAsync((ProjectIndexerData?)null);
+        indexer.Setup(x => x.GetProjectByIdAsync("real"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "real", NostrEventId = "real-event" });
+
+        var realProject = new Project { Id = new ProjectId("real"), NetworkName = "Main" };
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { realProject }));
+
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            NullLogger<DocumentProjectService>.Instance);
+
+        var result = await service.LatestFromNostrAsync("Main");
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("real");
+        collection.Verify(x => x.FindByIdsAsync(It.Is<IEnumerable<string>>(ids => ids.SequenceEqual(new[] { "real" }))), Times.Once);
     }
 
     // Relays are shared between networks. When the newest page is full of other-network projects,
@@ -201,4 +250,4 @@ public class ProjectDiscoveryRecoveryTests
         result.Value.Should().BeEmpty();
         indexer.Verify(x => x.GetProjectByIdAsync(It.IsAny<string>()), Times.Never);
     }
-}
+}

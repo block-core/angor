@@ -938,7 +938,7 @@ public partial class FindProjectsViewModel : ReactiveObject, IDisposable, INetwo
                     sw.ElapsedMilliseconds, result.Error);
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    if (IsCurrent()) ShowLoadError(result.Error, networkName);
+                    if (IsCurrent()) ShowLoadError(result.Error);
                 });
             }
         }
@@ -969,7 +969,7 @@ public partial class FindProjectsViewModel : ReactiveObject, IDisposable, INetwo
         }
     }
 
-    private void ShowLoadError(string? error = null, string? networkName = null)
+    private void ShowLoadError(string? error = null)
     {
         HasLoadError = true;
         IsEmpty = false;
@@ -986,12 +986,6 @@ public partial class FindProjectsViewModel : ReactiveObject, IDisposable, INetwo
             case ProjectDiscoveryErrors.IndexerUnavailable:
                 LoadErrorTitle = "Indexer unavailable";
                 LoadErrorMessage = "We found projects on the Nostr relays but couldn't verify them with the indexer. Check your indexer in Connection settings and try again.";
-                break;
-            case ProjectDiscoveryErrors.NoValidProjects:
-                LoadErrorTitle = "No verified projects found";
-                LoadErrorMessage = networkName is null
-                    ? "The projects published on the relays could not be verified on-chain. Try again in a moment."
-                    : $"The projects published on the relays could not be verified on the {networkName} network. Make sure you're on the right network and try again.";
                 break;
             default:
                 LoadErrorTitle = "Let's get you connected";

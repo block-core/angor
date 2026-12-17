@@ -8,7 +8,6 @@ public static class ProjectDiscoveryErrors
 {
     public const string RelaysUnavailable = "Project discovery is unavailable. Please try again shortly.";
     public const string IndexerUnavailable = "Projects were found on the relays but could not be verified with the indexer. Please try again shortly.";
-    public const string NoValidProjects = "No valid on-chain projects found from Nostr events";
 }
 
 public static class ProjectNetworkFilter
