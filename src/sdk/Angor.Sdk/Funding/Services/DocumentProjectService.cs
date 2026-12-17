@@ -1,5 +1,6 @@
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
+using Angor.Sdk.Funding.Projects;
 using Angor.Sdk.Funding.Projects.Domain;
 using Angor.Sdk.Funding.Shared;
 using Angor.Data.Documents.Interfaces;
@@ -261,20 +262,77 @@ public class DocumentProjectService(
         return await GetAllAsync(projectIds);
     }
 
-    public async Task<Result<IEnumerable<Project>>> LatestFromNostrAsync()
-    {
-        // Step 1: Query Nostr relays for the latest 30 kind 3030 events
-        var nostrProjectsResult = await QueryLatestNostrProjectEventsAsync(30);
-        if (nostrProjectsResult.IsFailure)
-            return Result.Failure<IEnumerable<Project>>(nostrProjectsResult.Error);
+    /// <summary>Events requested from the relays per page while discovering projects.</summary>
+    internal const int DiscoveryPageSize = 30;
 
-        var nostrProjects = nostrProjectsResult.Value.ToList();
-        if (!nostrProjects.Any())
+    /// <summary>
+    /// Upper bound on relay events scanned in one discovery run. Relays are shared between
+    /// networks, so a burst of test-network projects can push the current network's projects
+    /// past the first page; we keep paging back in time until we have enough or hit this cap.
+    /// </summary>
+    internal const int DiscoveryMaxEvents = 200;
+
+    public async Task<Result<IEnumerable<Project>>> LatestFromNostrAsync(string? currentNetworkName = null)
+    {
+        // Step 1: Query Nostr relays for kind 3030 events, newest first, paging back until we
+        // have enough events for the current network.
+        var candidates = new Dictionary<string, EventInfo<ProjectInfo>>();
+        var scanned = 0;
+        DateTime? until = null;
+
+        while (candidates.Count < DiscoveryPageSize && scanned < DiscoveryMaxEvents)
+        {
+            var pageResult = await QueryLatestNostrProjectEventsAsync(DiscoveryPageSize, until);
+            if (pageResult.IsFailure)
+            {
+                // Relays unreachable on the first page is a hard failure; on later pages we work with what we have.
+                if (scanned == 0)
+                    return Result.Failure<IEnumerable<Project>>(pageResult.Error);
+                break;
+            }
+
+            var page = pageResult.Value
+                .Where(p => p != null && !string.IsNullOrEmpty(p.Data?.ProjectIdentifier))
+                .ToList();
+            if (page.Count == 0)
+                break;
+
+            scanned += page.Count;
+
+            foreach (var eventInfo in page)
+            {
+                if (currentNetworkName != null &&
+                    !ProjectNetworkFilter.IsMatchingNetwork(eventInfo.Data.NetworkName, currentNetworkName))
+                    continue;
+
+                candidates.TryAdd(eventInfo.Data.ProjectIdentifier, eventInfo);
+            }
+
+            var oldest = page.Min(p => p.CreatedAt);
+            if (oldest == null || oldest >= until)
+                break; // cannot page further without a cursor
+
+            until = oldest.Value.AddSeconds(-1);
+
+            if (candidates.Count < DiscoveryPageSize)
+                logger.LogInformation(
+                    "Discovery: {Matching} project(s) for network {Network} after scanning {Scanned} relay events; paging back before {Until:u}",
+                    candidates.Count, currentNetworkName, scanned, until);
+        }
+
+        if (scanned == 0)
             return Result.Failure<IEnumerable<Project>>("No projects found in Nostr relays");
 
+        if (candidates.Count == 0)
+        {
+            logger.LogInformation("Discovery: none of the {Scanned} newest relay events belong to network {Network}",
+                scanned, currentNetworkName);
+            return Result.Success(Enumerable.Empty<Project>());
+        }
+
         // Step 2: Validate each project exists on-chain in parallel
-        var validationTasks = nostrProjects
-            .Where(p => p != null && !string.IsNullOrEmpty(p.Data?.ProjectIdentifier))
+        var indexerErrors = 0;
+        var validationTasks = candidates.Values
             .Select(async eventInfo =>
             {
                 try
@@ -289,6 +347,7 @@ public class DocumentProjectService(
                 catch
                 {
                     // Skip projects that fail validation
+                    Interlocked.Increment(ref indexerErrors);
                     return null;
                 }
             });
@@ -297,13 +356,17 @@ public class DocumentProjectService(
         var validatedProjectIds = results.Where(id => id != null).Select(id => id!).ToList();
 
         if (!validatedProjectIds.Any())
-            return Result.Failure<IEnumerable<Project>>("No valid on-chain projects found from Nostr events");
+        {
+            return Result.Failure<IEnumerable<Project>>(indexerErrors == candidates.Count
+                ? ProjectDiscoveryErrors.IndexerUnavailable
+                : ProjectDiscoveryErrors.NoValidProjects);
+        }
 
         // Step 3: Use existing GetAllAsync to fetch full project data with caching
         return await GetAllAsync(validatedProjectIds.ToArray());
     }
 
-    private async Task<Result<IEnumerable<EventInfo<ProjectInfo>>>> QueryLatestNostrProjectEventsAsync(int limit)
+    private async Task<Result<IEnumerable<EventInfo<ProjectInfo>>>> QueryLatestNostrProjectEventsAsync(int limit, DateTime? until = null)
     {
         // A failed relay can complete the first subscription before the others finish connecting.
         // Retry once, silently, after allowing the remaining connections to settle.
@@ -317,12 +380,17 @@ public class DocumentProjectService(
                 {
                     results.TryAdd(eventInfo.Data.ProjectIdentifier, eventInfo);
                 }
-            }, () => completed.TrySetResult(), limit);
+            }, () => completed.TrySetResult(), limit, until);
 
             await Task.WhenAny(completed.Task, Task.Delay(TimeSpan.FromSeconds(10)));
             if (!results.IsEmpty)
             {
                 return Result.Success<IEnumerable<EventInfo<ProjectInfo>>>(results.Values.ToArray());
+            }
+            // An empty page after EOSE means the relays simply have nothing older; don't treat it as an outage.
+            if (until != null && completed.Task.IsCompleted)
+            {
+                return Result.Success(Enumerable.Empty<EventInfo<ProjectInfo>>());
             }
             if (attempt == 0)
             {
@@ -330,8 +398,7 @@ public class DocumentProjectService(
             }
         }
 
-        return Result.Failure<IEnumerable<EventInfo<ProjectInfo>>>(
-            "Project discovery is unavailable. Please try again shortly.");
+        return Result.Failure<IEnumerable<EventInfo<ProjectInfo>>>(ProjectDiscoveryErrors.RelaysUnavailable);
     }
 
     private Uri? TryGetUri(string uriString)

@@ -29,7 +29,11 @@ public interface IRelayService
     
     void LookupRelayListForNPubs(Action<string, List<NostrEventTag>> onResponse, Action onEndOfStream, params string[] npubs);
     
-    void LookupLatestProjects<T>(Action<EventInfo<T>> onResponseAction, Action? onEndOfStreamAction, int limit);
+    /// <summary>
+    /// Requests the latest kind-3030 project events from the relays.
+    /// Pass <paramref name="until"/> (the created_at of the oldest event already seen) to page further back in history.
+    /// </summary>
+    void LookupLatestProjects<T>(Action<EventInfo<T>> onResponseAction, Action? onEndOfStreamAction, int limit, DateTime? until = null);
 
     /// <summary>Fetches the kind-0 profile metadata for a given hex public key. Returns null if not found.</summary>
     Task<ProjectMetadata?> FetchProfileMetadataAsync(string nostrPubKeyHex);

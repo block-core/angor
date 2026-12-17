@@ -313,7 +313,7 @@ namespace Angor.Shared.Services
             return signed.Id!;
         }
 
-        public void LookupLatestProjects<T>(Action<EventInfo<T>> onResponseAction, Action? onEndOfStreamAction, int limit)
+        public void LookupLatestProjects<T>(Action<EventInfo<T>> onResponseAction, Action? onEndOfStreamAction, int limit, DateTime? until = null)
         {
             var subscriptionKey = $"LatestProjects_{Guid.NewGuid():N}";
 
@@ -351,7 +351,7 @@ namespace Angor.Shared.Services
                       var projectInfo = _serializer.Deserialize<T>(ev.Content);
                       if (projectInfo != null)
                       {
-                          onResponseAction(new EventInfo<T>(ev.Id, projectInfo));
+                          onResponseAction(new EventInfo<T>(ev.Id, projectInfo, ev.CreatedAt));
                       }
                   }
                   catch (Exception ex)
@@ -371,6 +371,7 @@ namespace Angor.Shared.Services
             var request = new NostrRequest(subscriptionKey, new NostrFilter
             {
                 Kinds = [Nip3030NostrKind],
+                Until = until,
                 Limit = limit
             });
 

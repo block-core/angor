@@ -19,23 +19,12 @@ public static class LatestProjects
         {
             var currentNetworkName = networkConfiguration.GetNetwork().Name;
 
-            var projects = await projectService.LatestFromNostrAsync();
+            var projects = await projectService.LatestFromNostrAsync(currentNetworkName);
             return projects.Map(sequence => new LatestProjectsResponse(
                 sequence
-                    .Where(p => IsMatchingNetwork(p.NetworkName, currentNetworkName))
+                    .Where(p => ProjectNetworkFilter.IsMatchingNetwork(p.NetworkName, currentNetworkName))
                     .OrderByDescending(p => p.StartingDate)
                     .Select(project => project.ToDto())));
-        }
-
-        private static bool IsMatchingNetwork(string projectNetworkName, string currentNetworkName)
-        {
-            // Projects with empty/null NetworkName are legacy testnet projects (created before the field existed)
-            if (string.IsNullOrEmpty(projectNetworkName))
-            {
-                return currentNetworkName != "Main" && currentNetworkName != "Liquid";
-            }
-
-            return string.Equals(projectNetworkName, currentNetworkName, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

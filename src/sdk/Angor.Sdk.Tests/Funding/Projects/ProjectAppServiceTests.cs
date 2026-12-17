@@ -42,7 +42,7 @@ public class ProjectAppServiceTests : IClassFixture<TestNetworkFixture>
         };
         
         _mockProjectService
-            .Setup(x => x.LatestFromNostrAsync())
+            .Setup(x => x.LatestFromNostrAsync(It.IsAny<string?>()))
             .ReturnsAsync(Result.Success<IEnumerable<Project>>(projects));
         
         var handler = new LatestProjects.LatestProjectsHandler(_mockProjectService.Object, _fixture.NetworkConfiguration);
@@ -64,7 +64,7 @@ public class ProjectAppServiceTests : IClassFixture<TestNetworkFixture>
     {
         // Arrange
         _mockProjectService
-            .Setup(x => x.LatestFromNostrAsync())
+            .Setup(x => x.LatestFromNostrAsync(It.IsAny<string?>()))
             .ReturnsAsync(Result.Success<IEnumerable<Project>>(Enumerable.Empty<Project>()));
         
         var handler = new LatestProjects.LatestProjectsHandler(_mockProjectService.Object, _fixture.NetworkConfiguration);
@@ -83,7 +83,7 @@ public class ProjectAppServiceTests : IClassFixture<TestNetworkFixture>
     {
         // Arrange
         _mockProjectService
-            .Setup(x => x.LatestFromNostrAsync())
+            .Setup(x => x.LatestFromNostrAsync(It.IsAny<string?>()))
             .ReturnsAsync(Result.Failure<IEnumerable<Project>>("Failed to fetch projects from Nostr"));
         
         var handler = new LatestProjects.LatestProjectsHandler(_mockProjectService.Object, _fixture.NetworkConfiguration);
@@ -102,7 +102,7 @@ public class ProjectAppServiceTests : IClassFixture<TestNetworkFixture>
     {
         // Arrange
         _mockProjectService
-            .Setup(x => x.LatestFromNostrAsync())
+            .Setup(x => x.LatestFromNostrAsync(It.IsAny<string?>()))
             .ReturnsAsync(Result.Success<IEnumerable<Project>>(Enumerable.Empty<Project>()));
         
         var handler = new LatestProjects.LatestProjectsHandler(_mockProjectService.Object, _fixture.NetworkConfiguration);
@@ -112,7 +112,7 @@ public class ProjectAppServiceTests : IClassFixture<TestNetworkFixture>
         await handler.Handle(request, CancellationToken.None);
 
         // Assert
-        _mockProjectService.Verify(x => x.LatestFromNostrAsync(), Times.Once);
+        _mockProjectService.Verify(x => x.LatestFromNostrAsync(It.IsAny<string?>()), Times.Once);
     }
 
     #endregion

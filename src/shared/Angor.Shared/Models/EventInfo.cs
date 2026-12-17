@@ -16,9 +16,15 @@ public class EventInfo<T>
     /// </summary>
     public T Data { get; }
 
-    public EventInfo(string eventId, T data)
+    /// <summary>
+    /// The event's created_at timestamp (UTC), when known. Used as a paging cursor.
+    /// </summary>
+    public DateTime? CreatedAt { get; }
+
+    public EventInfo(string eventId, T data, DateTime? createdAt = null)
     {
         EventId = eventId;
         Data = data;
+        CreatedAt = createdAt;
     }
 }
