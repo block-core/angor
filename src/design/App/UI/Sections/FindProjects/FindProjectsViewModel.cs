@@ -8,6 +8,7 @@ using Angor.Sdk.Common;
 using Angor.Sdk.Funding.Investor;
 using Angor.Sdk.Funding.Investor.Operations;
 using Angor.Sdk.Funding.Projects;
+using Angor.Sdk.Funding.Projects;
 using Angor.Sdk.Funding.Projects.Dtos;
 using Angor.Sdk.Funding.Projects.Operations;
 using Angor.Sdk.Funding.Shared;
@@ -937,7 +938,7 @@ public partial class FindProjectsViewModel : ReactiveObject, IDisposable, INetwo
                     sw.ElapsedMilliseconds, result.Error);
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    if (IsCurrent()) ShowLoadError();
+                    if (IsCurrent()) ShowLoadError(result.Error);
                 });
             }
         }
@@ -968,14 +969,27 @@ public partial class FindProjectsViewModel : ReactiveObject, IDisposable, INetwo
         }
     }
 
-    private void ShowLoadError()
+    private void ShowLoadError(string? error = null)
     {
         HasLoadError = true;
         IsEmpty = false;
-        LoadErrorTitle = Projects.Count == 0 ? "Let's get you connected" : "Couldn't refresh projects";
-        LoadErrorMessage = Projects.Count == 0
-            ? "We couldn't reach the project services after trying available connections. Check your connection and try again."
-            : "You can still browse your saved projects. We couldn't get the latest updates. Try again in a moment.";
+
+        if (Projects.Count > 0)
+        {
+            LoadErrorTitle = "Couldn't refresh projects";
+            LoadErrorMessage = "You can still browse your saved projects. We couldn't get the latest updates. Try again in a moment.";
+            return;
+        }
+
+        if (error == ProjectDiscoveryErrors.IndexerUnavailable)
+        {
+            LoadErrorTitle = "Indexer unavailable";
+            LoadErrorMessage = "We found projects on the Nostr relays but couldn't verify them with the indexer. Check your indexer in Connection settings and try again.";
+            return;
+        }
+
+        LoadErrorTitle = "Let's get you connected";
+        LoadErrorMessage = "We couldn't reach the project services after trying available connections. Check your connection and try again.";
     }
 
     /// <summary>
