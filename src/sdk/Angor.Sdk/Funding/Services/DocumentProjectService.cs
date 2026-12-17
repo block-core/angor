@@ -1,8 +1,10 @@
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using Angor.Sdk.Funding.Projects.Domain;
+using Angor.Sdk.Funding.Projects.Operations;
 using Angor.Sdk.Funding.Shared;
 using Angor.Data.Documents.Interfaces;
+using Angor.Shared;
 using Angor.Shared.Models;
 using Angor.Shared.Services;
 using CSharpFunctionalExtensions;
@@ -15,8 +17,20 @@ public class DocumentProjectService(
   IGenericDocumentCollection<Project> collection,
     IRelayService relayService,
     IAngorIndexerService angorIndexerService,
+    INetworkConfiguration networkConfiguration,
     ILogger<DocumentProjectService> logger) : IProjectService
 {
+    /// <summary>Number of projects shown on the Find Projects page.</summary>
+    private const int DiscoveryPageSize = 30;
+
+    /// <summary>
+    /// How many kind-3030 events to request from relays. Mainnet and Angornet projects share the same relays
+    /// and events carry no filterable network tag, so the newest <see cref="DiscoveryPageSize"/> events are
+    /// often all from the other network. Fetch a wider window (measured: 200 events in ~0.3-0.6 s) and filter
+    /// locally before the per-project indexer validation.
+    /// </summary>
+    private const int DiscoveryQueryLimit = 200;
+
     /// <summary>How long cached Nostr profile metadata is considered fresh.
     /// Stale entries are served immediately and revalidated in the background
     /// (stale-while-revalidate), so founder profile updates propagate without
@@ -263,18 +277,35 @@ public class DocumentProjectService(
 
     public async Task<Result<IEnumerable<Project>>> LatestFromNostrAsync()
     {
-        // Step 1: Query Nostr relays for the latest 30 kind 3030 events
-        var nostrProjectsResult = await QueryLatestNostrProjectEventsAsync(30);
+        // Step 1: Query Nostr relays for the latest kind 3030 events (wide window, see DiscoveryQueryLimit)
+        var nostrProjectsResult = await QueryLatestNostrProjectEventsAsync(DiscoveryQueryLimit);
         if (nostrProjectsResult.IsFailure)
             return Result.Failure<IEnumerable<Project>>(nostrProjectsResult.Error);
 
-        var nostrProjects = nostrProjectsResult.Value.ToList();
-        if (!nostrProjects.Any())
+        var allEvents = nostrProjectsResult.Value.ToList();
+        if (!allEvents.Any())
             return Result.Failure<IEnumerable<Project>>("No projects found in Nostr relays");
+
+        // Step 1b: Keep only this network's projects, newest first, one page. Validating other-network
+        // projects against this network's indexer always fails and used to drop every mainnet project
+        // whenever the newest events on the shared relays were all Angornet.
+        var currentNetworkName = networkConfiguration.GetNetwork().Name;
+        var nostrProjects = allEvents
+            .Where(p => p != null && !string.IsNullOrEmpty(p.Data?.ProjectIdentifier))
+            .Where(p => LatestProjects.IsMatchingNetwork(p.Data.NetworkName, currentNetworkName))
+            .OrderByDescending(p => p.Data.StartDate)
+            .Take(DiscoveryPageSize)
+            .ToList();
+
+        if (!nostrProjects.Any())
+        {
+            logger.LogWarning("Relays returned {Count} project events but none for network {Network}",
+                allEvents.Count, currentNetworkName);
+            return Result.Failure<IEnumerable<Project>>("No projects found in Nostr relays");
+        }
 
         // Step 2: Validate each project exists on-chain in parallel
         var validationTasks = nostrProjects
-            .Where(p => p != null && !string.IsNullOrEmpty(p.Data?.ProjectIdentifier))
             .Select(async eventInfo =>
             {
                 try
