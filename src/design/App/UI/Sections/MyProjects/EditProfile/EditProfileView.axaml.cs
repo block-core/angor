@@ -12,6 +12,7 @@ using Avalonia.VisualTree;
 using App.UI.Shared;
 using App.UI.Shared.Controls;
 using App.UI.Shell;
+using App.UI.Shared.Helpers;
 using App.UI.Shared.Services;
 using NBitcoin;
 using Microsoft.Extensions.DependencyInjection;
@@ -836,7 +837,13 @@ public partial class EditProfileView : UserControl
                 return;
             }
 
-            var result = await _blossomService.UploadAsync(serverUrl, fileBytes, contentType, nostrKeyHex);
+            // Shrink oversized images before upload so every visitor does not download multi-MB originals.
+            var optimized = await Task.Run(() => ImageUploadOptimizer.Optimize(fileBytes, contentType,
+                isBanner ? ImageUploadOptimizer.BannerMaxSide : ImageUploadOptimizer.AvatarMaxSide));
+            if (optimized.Changed)
+                SetBlossomStatus(isBanner, $"Resized to {optimized.Width}×{optimized.Height} ({optimized.Bytes.Length / 1024} KB), uploading to {serverUrl}…", isError: false);
+
+            var result = await _blossomService.UploadAsync(serverUrl, optimized.Bytes, optimized.ContentType, nostrKeyHex);
 
             if (result.IsFailure)
             {

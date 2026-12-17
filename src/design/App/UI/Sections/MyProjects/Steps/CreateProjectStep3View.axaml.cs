@@ -215,7 +215,13 @@ public partial class CreateProjectStep3View : UserControl
                 return;
             }
 
-            var result = await _blossomService.UploadAsync(serverUrl, fileBytes, contentType, nostrKeyHex);
+            // Shrink oversized images before upload so every visitor does not download multi-MB originals.
+            var optimized = await Task.Run(() => ImageUploadOptimizer.Optimize(fileBytes, contentType,
+                isBanner ? ImageUploadOptimizer.BannerMaxSide : ImageUploadOptimizer.AvatarMaxSide));
+            if (optimized.Changed)
+                SetStatus(isBanner, $"Resized to {optimized.Width}×{optimized.Height} ({optimized.Bytes.Length / 1024} KB), uploading to {serverUrl}…", isError: false);
+
+            var result = await _blossomService.UploadAsync(serverUrl, optimized.Bytes, optimized.ContentType, nostrKeyHex);
 
             if (result.IsFailure)
             {
