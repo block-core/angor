@@ -3,7 +3,9 @@ using Angor.Sdk.Funding.Projects.Domain;
 using Angor.Sdk.Funding.Shared;
 using Angor.Sdk.Funding.Services;
 using CSharpFunctionalExtensions;
+using Angor.Shared;
 using Angor.Shared.Models;
+using Angor.Shared.Networks;
 using Angor.Shared.Services;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,13 +16,23 @@ namespace Angor.Sdk.Tests.Funding.Projects;
 
 public class ProjectDiscoveryRecoveryTests
 {
+    /// <summary>Test projects below carry no NetworkName, which the legacy rule treats as a testnet project.</summary>
+    private static INetworkConfiguration AngornetConfiguration() => NetworkConfigurationFor(AngorNetwork.Angornet());
+
+    private static INetworkConfiguration NetworkConfigurationFor(AngorNetwork network)
+    {
+        var config = new Mock<INetworkConfiguration>();
+        config.Setup(x => x.GetNetwork()).Returns(network);
+        return config.Object;
+    }
+
     [Fact]
     public async Task Discovery_WhenFirstRelayCompletesBeforeConnectionsSettle_Retries()
     {
         var relay = new Mock<IRelayService>();
         int attempts = 0;
         relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
-                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), 30))
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
             .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
             {
                 if (++attempts == 2)
@@ -28,7 +40,7 @@ public class ProjectDiscoveryRecoveryTests
                 complete();
             });
         var service = new DocumentProjectService(Mock.Of<IGenericDocumentCollection<Project>>(),
-            relay.Object, Mock.Of<IAngorIndexerService>(), NullLogger<DocumentProjectService>.Instance);
+            relay.Object, Mock.Of<IAngorIndexerService>(), AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
 
         var result = await service.LatestFromNostrAsync();
 
@@ -45,7 +57,7 @@ public class ProjectDiscoveryRecoveryTests
         // Arrange
         var relay = new Mock<IRelayService>();
         relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
-                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), 30))
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
             .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
             {
                 next(new EventInfo<ProjectInfo>("event-bad", new ProjectInfo { ProjectIdentifier = "bad" }));
@@ -64,7 +76,7 @@ public class ProjectDiscoveryRecoveryTests
             .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { goodProject }));
 
         var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
-            NullLogger<DocumentProjectService>.Instance);
+            AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
 
         // Act
         var result = await service.LatestFromNostrAsync();
@@ -83,7 +95,7 @@ public class ProjectDiscoveryRecoveryTests
         // Arrange
         var relay = new Mock<IRelayService>();
         relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
-                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), 30))
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
             .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, _) =>
             {
                 next(new EventInfo<ProjectInfo>("event", new ProjectInfo { ProjectIdentifier = "project" }));
@@ -92,7 +104,7 @@ public class ProjectDiscoveryRecoveryTests
         var indexer = new Mock<IAngorIndexerService>();
         indexer.Setup(x => x.GetProjectByIdAsync("project")).ThrowsAsync(new HttpRequestException("offline"));
         var service = new DocumentProjectService(Mock.Of<IGenericDocumentCollection<Project>>(),
-            relay.Object, indexer.Object, NullLogger<DocumentProjectService>.Instance);
+            relay.Object, indexer.Object, AngornetConfiguration(), NullLogger<DocumentProjectService>.Instance);
 
         // Act
         var result = await service.LatestFromNostrAsync();
@@ -100,5 +112,48 @@ public class ProjectDiscoveryRecoveryTests
         // Assert
         result.IsFailure.Should().BeTrue();
         result.Error.Should().Contain("No valid on-chain projects");
+    }
+
+    // Regression: mainnet and Angornet projects share relay.angor.io / relay2.angor.io and the newest events are
+    // frequently all Angornet. Validating those against the mainnet indexer always fails, which used to leave
+    // mainnet users with an empty Find Projects page. Other-network events must be dropped before validation.
+    [Fact]
+    public async Task Discovery_OnMainnet_IgnoresAngornetEventsBeforeIndexerValidation()
+    {
+        // Arrange
+        var relay = new Mock<IRelayService>();
+        var requestedLimit = 0;
+        relay.Setup(x => x.LookupLatestProjects<ProjectInfo>(
+                It.IsAny<Action<EventInfo<ProjectInfo>>>(), It.IsAny<Action>(), It.IsAny<int>()))
+            .Callback<Action<EventInfo<ProjectInfo>>, Action, int>((next, complete, limit) =>
+            {
+                requestedLimit = limit;
+                next(new EventInfo<ProjectInfo>("event-test-1", new ProjectInfo { ProjectIdentifier = "test-1", NetworkName = "Angornet" }));
+                next(new EventInfo<ProjectInfo>("event-legacy", new ProjectInfo { ProjectIdentifier = "legacy-testnet" })); // no NetworkName
+                next(new EventInfo<ProjectInfo>("event-main", new ProjectInfo { ProjectIdentifier = "main", NetworkName = "Main" }));
+                complete();
+            });
+
+        var indexer = new Mock<IAngorIndexerService>();
+        indexer.Setup(x => x.GetProjectByIdAsync("main"))
+            .ReturnsAsync(new ProjectIndexerData { ProjectIdentifier = "main", NostrEventId = "event-main" });
+
+        var collection = new Mock<IGenericDocumentCollection<Project>>();
+        collection.Setup(x => x.FindByIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(Result.Success<IEnumerable<Project>>(new[] { new Project { Id = new ProjectId("main") } }));
+
+        var service = new DocumentProjectService(collection.Object, relay.Object, indexer.Object,
+            NetworkConfigurationFor(AngorNetwork.Main()), NullLogger<DocumentProjectService>.Instance);
+
+        // Act
+        var result = await service.LatestFromNostrAsync();
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Select(p => p.Id.Value).Should().BeEquivalentTo("main");
+        requestedLimit.Should().BeGreaterThan(30, "a 30-event window on the shared relays is often 100% Angornet");
+        indexer.Verify(x => x.GetProjectByIdAsync("main"), Times.Once);
+        indexer.Verify(x => x.GetProjectByIdAsync("test-1"), Times.Never);
+        indexer.Verify(x => x.GetProjectByIdAsync("legacy-testnet"), Times.Never);
     }
 }

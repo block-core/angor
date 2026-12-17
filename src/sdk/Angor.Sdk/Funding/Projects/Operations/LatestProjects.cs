@@ -12,6 +12,18 @@ public static class LatestProjects
 
     public record LatestProjectsResponse(IEnumerable<ProjectDto> Projects);
 
+    /// <summary>Shared by the handler and <c>DocumentProjectService</c> discovery so both apply the same rule.</summary>
+    internal static bool IsMatchingNetwork(string projectNetworkName, string currentNetworkName)
+    {
+        // Projects with empty/null NetworkName are legacy testnet projects (created before the field existed)
+        if (string.IsNullOrEmpty(projectNetworkName))
+        {
+            return currentNetworkName != "Main" && currentNetworkName != "Liquid";
+        }
+
+        return string.Equals(projectNetworkName, currentNetworkName, StringComparison.OrdinalIgnoreCase);
+    }
+
     public class LatestProjectsHandler(IProjectService projectService, INetworkConfiguration networkConfiguration)
         : IRequestHandler<LatestProjectsRequest, Result<LatestProjectsResponse>>
     {
@@ -25,17 +37,6 @@ public static class LatestProjects
                     .Where(p => IsMatchingNetwork(p.NetworkName, currentNetworkName))
                     .OrderByDescending(p => p.StartingDate)
                     .Select(project => project.ToDto())));
-        }
-
-        private static bool IsMatchingNetwork(string projectNetworkName, string currentNetworkName)
-        {
-            // Projects with empty/null NetworkName are legacy testnet projects (created before the field existed)
-            if (string.IsNullOrEmpty(projectNetworkName))
-            {
-                return currentNetworkName != "Main" && currentNetworkName != "Liquid";
-            }
-
-            return string.Equals(projectNetworkName, currentNetworkName, StringComparison.OrdinalIgnoreCase);
         }
     }
 }
